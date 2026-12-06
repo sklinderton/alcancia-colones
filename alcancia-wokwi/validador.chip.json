@@ -1,0 +1,5 @@
+{
+  "name": "Lector de billetes",
+  "author": "Alcancía de colones",
+  "pins": ["B1000", "B2000", "B5000", "B10000", "B20000", "GND", "12V", "", "", "PULSOS"]
+}

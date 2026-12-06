@@ -11,10 +11,11 @@
  * que no reconoce lo devuelve por su salida de rechazo, donde un sensor IR
  * avisa al ESP32. El lector de billetes envía 1 pulso por cada ₡1000.
  *
- * Wokwi no tiene monedero ni lector de billetes. Con MODO_SIMULACION = true
- * cada botón hace de lector: el GPIO 17 genera los pulsos del monedero (un
- * cable los lleva al GPIO 16) y el GPIO 2 los del lector de billetes (cable al
- * GPIO 39). Así el conteo de pulsos es el mismo código que en el hardware real.
+ * En Wokwi el monedero y el lector de billetes son chips personalizados
+ * (ch926.chip.c y validador.chip.c) que imitan a los reales: reciben las
+ * monedas y billetes por botones y envían los mismos pulsos por los mismos
+ * pines. Por eso este firmware es el mismo que va en el aparato real; solo
+ * MODO_SIMULACION cambia el canal de WiFi para conectar más rápido en Wokwi.
  *
  * Con SUPABASE_URL vacío funciona sin conexión. Al configurarlo, los eventos
  * entran a una cola y se envían a la Edge Function "dispositivo"; si no hay
@@ -61,14 +62,7 @@ const int PIN_BUZZER = 19;
 const int PIN_RELE = 23;             // Cerradura solenoide
 const int PIN_LED_OK = 13;
 const int PIN_LED_ERROR = 5;
-const int PIN_DEVOLUCION = 34;  // Solo hardware real: FC-51 en la salida de rechazo, LOW al pasar moneda
-
-// Solo simulación
-const int PIN_SIM_MONEDERO = 17;  // Genera los pulsos del monedero; en Wokwi va cableado al GPIO 16
-const int PIN_SIM_BILLETES = 2;   // Genera los pulsos de billetes; en Wokwi va cableado al GPIO 39
-const int PIN_OBJETO_RARO = 4;    // Hace de sensor de la devolución
-const int PINES_MONEDA[] = {32, 33, 25, 26, 27};
-const int PINES_BILLETE[] = {14, 15, 12, 0, 35};  // El 35 lleva una resistencia de pull-up externa
+const int PIN_DEVOLUCION = 34;  // FC-51 en la salida de rechazo, LOW al pasar una moneda
 
 // Monedas y billetes en circulación
 struct Denominacion {
@@ -109,7 +103,6 @@ const Canal CANALES_BILLETES[] = {
 };
 
 // Tiempos de los lectores en modo de pulso "medio" (50 ms)
-const unsigned long ANCHO_PULSO_MS = 50;
 const unsigned long PULSO_MINIMO_MS = 15;   // Flancos más seguidos son rebote o ruido
 const unsigned long FIN_PULSOS_MS = 300;    // Sin pulsos por este tiempo, la moneda o el billete terminó
 const unsigned long ARRANQUE_LECTORES_MS = 1000;  // Al encender pueden soltar pulsos falsos
@@ -140,64 +133,31 @@ struct LineaPulsos {
   int totalCanales;
   volatile int contados;
   volatile unsigned long ultimoPulsoMs;
+  // Trenes ya terminados que aún no se registran. Mientras el ESP32 espera a
+  // la nube pueden entrar varias monedas seguidas: así no se suman sus pulsos.
+  volatile int terminados[8];
+  volatile int inicioTerminados;
+  volatile int totalTerminados;
 };
 
-LineaPulsos monedero = {"monedero", CANALES_MONEDAS, 5, 0, 0};
-LineaPulsos lectorBilletes = {"lector de billetes", CANALES_BILLETES, 5, 0, 0};
+LineaPulsos monedero = {"monedero", CANALES_MONEDAS, 5, 0, 0, {0}, 0, 0};
+LineaPulsos lectorBilletes = {"lector de billetes", CANALES_BILLETES, 5, 0, 0, {0}, 0, 0};
 
 portMUX_TYPE candadoPulsos = portMUX_INITIALIZER_UNLOCKED;
 volatile unsigned long ignorarPulsosHastaMs = 0;
-volatile bool monedaDevuelta = false;
-
-// Solo simulación: los botones se atienden por interrupción, así no se pierden
-// mientras el ESP32 espera la respuesta de la nube (puede tardar varios segundos)
-const int TOTAL_BOTONES = 11;  // 5 monedas, 5 billetes y la devolución
-const int BOTON_DEVOLUCION = 10;
-const unsigned long REBOTE_BOTON_MS = 250;
-volatile uint32_t botonesPendientes = 0;
-volatile unsigned long ultimoToqueMs[TOTAL_BOTONES] = {0};
-
-void IRAM_ATTR alTocarBoton(void *argumento) {
-  int boton = (int)(intptr_t)argumento;
-  unsigned long ahora = millis();
-  portENTER_CRITICAL_ISR(&candadoPulsos);
-  if (ahora - ultimoToqueMs[boton] >= REBOTE_BOTON_MS) {
-    ultimoToqueMs[boton] = ahora;
-    botonesPendientes |= (1u << boton);
-  }
-  portEXIT_CRITICAL_ISR(&candadoPulsos);
-}
-
-int pinDeBoton(int boton) {
-  if (boton < PRIMER_BILLETE) {
-    return PINES_MONEDA[boton];
-  }
-  if (boton < BOTON_DEVOLUCION) {
-    return PINES_BILLETE[boton - PRIMER_BILLETE];
-  }
-  return PIN_OBJETO_RARO;
-}
-
-// Toma un botón pendiente (el de menor número) o devuelve -1 si no hay
-int tomarBotonPendiente() {
-  int boton = -1;
-  portENTER_CRITICAL(&candadoPulsos);
-  for (int i = 0; i < TOTAL_BOTONES; i++) {
-    if (botonesPendientes & (1u << i)) {
-      botonesPendientes &= ~(1u << i);
-      boton = i;
-      break;
-    }
-  }
-  portEXIT_CRITICAL(&candadoPulsos);
-  return boton;
-}
+volatile int monedasDevueltas = 0;  // Pueden salir varias mientras el ESP32 espera a la nube
 
 void IRAM_ATTR contarPulso(LineaPulsos &linea) {
   unsigned long ahora = millis();
   portENTER_CRITICAL_ISR(&candadoPulsos);
   if ((long)(ahora - ignorarPulsosHastaMs) >= 0 && ahora - linea.ultimoPulsoMs >= PULSO_MINIMO_MS) {
-    linea.contados++;
+    // Una pausa larga desde el último pulso significa que empezó otra moneda o billete
+    if (linea.contados > 0 && ahora - linea.ultimoPulsoMs >= FIN_PULSOS_MS && linea.totalTerminados < 8) {
+      linea.terminados[(linea.inicioTerminados + linea.totalTerminados) % 8] = linea.contados;
+      linea.totalTerminados = linea.totalTerminados + 1;
+      linea.contados = 0;
+    }
+    linea.contados = linea.contados + 1;
     linea.ultimoPulsoMs = ahora;
   }
   portEXIT_CRITICAL_ISR(&candadoPulsos);
@@ -212,14 +172,32 @@ void IRAM_ATTR alPulsoBillete() {
 }
 
 void IRAM_ATTR alDevolverMoneda() {
-  monedaDevuelta = true;
+  portENTER_CRITICAL_ISR(&candadoPulsos);
+  monedasDevueltas = monedasDevueltas + 1;
+  portEXIT_CRITICAL_ISR(&candadoPulsos);
+}
+
+// Toma una moneda devuelta pendiente de registrar
+bool tomarDevolucion() {
+  bool hay = false;
+  portENTER_CRITICAL(&candadoPulsos);
+  if (monedasDevueltas > 0) {
+    monedasDevueltas = monedasDevueltas - 1;
+    hay = true;
+  }
+  portEXIT_CRITICAL(&candadoPulsos);
+  return hay;
 }
 
 // Devuelve los pulsos de algo que ya terminó de pasar, o 0 si no hay
 int leerPulsosTerminados(LineaPulsos &linea) {
   int pulsos = 0;
   portENTER_CRITICAL(&candadoPulsos);
-  if (linea.contados > 0 && millis() - linea.ultimoPulsoMs >= FIN_PULSOS_MS) {
+  if (linea.totalTerminados > 0) {
+    pulsos = linea.terminados[linea.inicioTerminados];
+    linea.inicioTerminados = (linea.inicioTerminados + 1) % 8;
+    linea.totalTerminados = linea.totalTerminados - 1;
+  } else if (linea.contados > 0 && millis() - linea.ultimoPulsoMs >= FIN_PULSOS_MS) {
     pulsos = linea.contados;
     linea.contados = 0;
   }
@@ -481,34 +459,11 @@ void abrirCerradura() {
   mostrarReposo();
 }
 
-// Imita a un lector: el pin pasa a LOW durante cada pulso
-void simularLector(int pinSalida, int pulsos) {
-  if (!lectoresActivos) {
-    registrarDevolucion();  // Apagado, el lector deja salir la moneda o el billete por la devolución
-    return;
-  }
-  for (int i = 0; i < pulsos; i++) {
-    digitalWrite(pinSalida, LOW);
-    delay(ANCHO_PULSO_MS);
-    digitalWrite(pinSalida, HIGH);
-    delay(ANCHO_PULSO_MS);
-  }
-}
-
-int pulsosDe(const Canal *canales, int totalCanales, int indice) {
-  for (int i = 0; i < totalCanales; i++) {
-    if (canales[i].indice == indice) {
-      return canales[i].pulsos;
-    }
-  }
-  return 0;
-}
-
 void setup() {
   Serial.begin(115200);
 
   pinMode(PIN_PULSOS_MONEDAS, INPUT_PULLUP);
-  pinMode(PIN_PULSOS_BILLETES, INPUT);  // El GPIO 39 no tiene pull-up: lo da el optoacoplador o el GPIO 2
+  pinMode(PIN_PULSOS_BILLETES, INPUT);  // El GPIO 39 no tiene pull-up: lo da el optoacoplador
   pinMode(PIN_DEVOLUCION, INPUT);       // El GPIO 34 no tiene pull-up; el FC-51 maneja la línea
   pinMode(PIN_LECTORES_ACTIVOS, OUTPUT);
   pinMode(PIN_BUZZER, OUTPUT);
@@ -516,19 +471,7 @@ void setup() {
   pinMode(PIN_LED_OK, OUTPUT);
   pinMode(PIN_LED_ERROR, OUTPUT);
 
-  if (MODO_SIMULACION) {
-    pinMode(PIN_SIM_MONEDERO, OUTPUT);
-    digitalWrite(PIN_SIM_MONEDERO, HIGH);
-    pinMode(PIN_SIM_BILLETES, OUTPUT);
-    digitalWrite(PIN_SIM_BILLETES, HIGH);
-    for (int boton = 0; boton < TOTAL_BOTONES; boton++) {
-      int pin = pinDeBoton(boton);
-      pinMode(pin, pin == 35 ? INPUT : INPUT_PULLUP);  // El 35 usa la resistencia de pull-up externa
-      attachInterruptArg(digitalPinToInterrupt(pin), alTocarBoton, (void *)(intptr_t)boton, FALLING);
-    }
-  } else {
-    attachInterrupt(digitalPinToInterrupt(PIN_DEVOLUCION), alDevolverMoneda, FALLING);
-  }
+  attachInterrupt(digitalPinToInterrupt(PIN_DEVOLUCION), alDevolverMoneda, FALLING);
   attachInterrupt(digitalPinToInterrupt(PIN_PULSOS_MONEDAS), alPulsoMonedero, FALLING);
   attachInterrupt(digitalPinToInterrupt(PIN_PULSOS_BILLETES), alPulsoBillete, FALLING);
 
@@ -542,21 +485,7 @@ void setup() {
 }
 
 void loop() {
-  if (MODO_SIMULACION) {
-    // Un botón por vuelta, y se espera a que terminen sus pulsos para que dos
-    // toques seguidos no se sumen como si fueran una sola moneda o billete
-    int boton = tomarBotonPendiente();
-    if (boton == BOTON_DEVOLUCION) {
-      registrarDevolucion();
-    } else if (boton >= PRIMER_BILLETE) {
-      simularLector(PIN_SIM_BILLETES, pulsosDe(CANALES_BILLETES, 5, boton));
-      delay(FIN_PULSOS_MS + 20);
-    } else if (boton >= 0) {
-      simularLector(PIN_SIM_MONEDERO, pulsosDe(CANALES_MONEDAS, 5, boton));
-      delay(FIN_PULSOS_MS + 20);
-    }
-  } else if (monedaDevuelta) {
-    monedaDevuelta = false;
+  if (tomarDevolucion()) {
     registrarDevolucion();
   }
 

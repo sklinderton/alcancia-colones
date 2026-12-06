@@ -100,19 +100,17 @@ flowchart TB
 
 ## Probar el circuito en Wokwi
 
-Crea un proyecto ESP32 en [Wokwi](https://wokwi.com/projects/new/esp32) y copia `sketch.ino`, `diagram.json` y `libraries.txt`.
+Crea un proyecto ESP32 en [Wokwi](https://wokwi.com/projects/new/esp32) y copia `sketch.ino`, `diagram.json`, `libraries.txt` y los cuatro archivos de los chips: `ch926.chip.c`, `ch926.chip.json`, `validador.chip.c` y `validador.chip.json` (en el editor: flecha junto a las pestañas → **New file...**).
 
-Wokwi no tiene monedero ni lector de billetes, así que el ESP32 hace de los dos: cada botón genera los mismos pulsos que enviaría el lector real, y un cable los lleva de vuelta a la entrada que los cuenta. Así se prueba el mismo código que en el hardware real. En el circuito:
+Wokwi no trae monedero ni lector de billetes, así que el proyecto los agrega como **chips personalizados** que se comportan como los reales: reciben la moneda o el billete, lo reconocen y envían los mismos pulsos por los mismos pines. Por eso el firmware de Wokwi es el mismo que va en el aparato real. En el circuito:
 
-- Botones de **moneda**: pulsos del GPIO 17 al GPIO 16. El LED amarillo **Pulsos monedas** parpadea 1 vez para ₡10, 2 para ₡25, 3 para ₡50, 4 para ₡100 y 5 para ₡500.
-- Botones azules de **billete**: pulsos del GPIO 2 al GPIO 39, 1 por cada ₡1000. El LED azul **Pulsos billetes** parpadea 1 vez para ₡1000 y 20 para ₡20 000.
-- El botón **Moneda devuelta** representa el sensor IR de la salida de rechazo.
-- El LED blanco **Lectores 12 V** muestra el relé que alimenta el monedero y el lector de billetes. Se apaga si la cola de eventos se llena sin internet, y entonces lo que entra sale por la devolución.
+- **Monedero CH-926** (chip): los botones de moneda son las monedas que entran por la ranura, una por canal (A = ₡10 … E = ₡500). Envía por `COIN` al GPIO 16 1 pulso para ₡10, 2 para ₡25, 3 para ₡50, 4 para ₡100 y 5 para ₡500; el LED amarillo **Pulsos monedas** los muestra. El botón rojo **Moneda desconocida** es una moneda que no reconoce: cae por la salida de rechazo y su pin `RECHAZO` avisa al GPIO 34, igual que el sensor IR del aparato real.
+- **Lector de billetes** (chip): los botones azules son los billetes. Envía por `PULSOS` al GPIO 39 1 pulso por cada ₡1000 (atributo `colonesPorPulso`, que en los lectores reales se fija con interruptores DIP); el LED azul **Pulsos billetes** los muestra.
+- Los dos chips reciben los "12 V" del relé del GPIO 18 (LED blanco **Lectores 12 V**). Si la cola de eventos se llena sin internet, el ESP32 los apaga: el monedero manda todo a la devolución y el lector devuelve el billete.
+- Cada chip atiende una moneda o billete a la vez, como los reales; si se tocan varios seguidos esperan en fila. El ESP32 separa cada tren de pulsos aunque esté ocupado hablando con la nube.
 - La cerradura (LED naranja) se abre desde la app con **Hacer retiro**.
 
-Echa una moneda o un billete a la vez y espera a que se apague el LED verde.
-
-El dispositivo final no tiene esos botones.
+En el aparato real los botones no existen: las monedas y billetes entran físicamente a los lectores.
 
 ## Monedero programable
 
@@ -135,7 +133,14 @@ El peso y la densidad de una misma moneda cambian según el año de acuñación,
 
 Los billetes entran por un lector (validador) de billetes con salida de pulsos, configurado para enviar 1 pulso por cada ₡1000: 1 para ₡1000, 2 para ₡2000, 5 para ₡5000, 10 para ₡10 000 y 20 para ₡20 000. El firmware los cuenta en una línea aparte de la del monedero.
 
-El lector tiene que reconocer colones. Los lectores genéricos traen otras monedas de fábrica y algunos permiten cargar o entrenar billetes nuevos; hay que confirmarlo con el modelo que se consiga. Mientras tanto, los billetes se prueban en Wokwi.
+Los billetes no se pueden distinguir por peso ni tamaño como las monedas, así que el lector los reconoce con sensores ópticos, infrarrojos, UV y magnéticos, comparando contra los datos de cada billete que carga el fabricante. Hay dos caminos:
+
+| Opción | Cómo reconoce los colones | Ventaja | Pendiente |
+|---|---|---|---|
+| Validador comercial (por ejemplo Suzohapp BB300, ITL NV9/NV10, TB74) | Archivo de moneda del fabricante; el BB300 lista colones de ₡1000 a ₡50 000, incluida la serie 2018 | También detecta billetes falsos | Confirmar con el proveedor el archivo de colones y la salida de pulsos |
+| Lector propio con cámara (ESP32-S3 con cámara, rodillos y sensor IR de entrada) | Modelo de visión entrenado con fotos de los billetes de Costa Rica (por ejemplo con Edge Impulse) | Barato y se entrena con los billetes nuevos | Reconoce el valor pero no autentica; bastante para una alcancía personal |
+
+En los dos casos el ESP32 recibe lo mismo: un tren de pulsos por billete, que es lo que simula el chip de Wokwi.
 
 ## Configurar el dispositivo real
 
@@ -144,7 +149,7 @@ Copia `alcancia-wokwi/secretos.ejemplo.h` como `secretos.h` y complétalo. Ese a
 | Componente | Conexión |
 |---|---|
 | Monedero programable CH-926 (6 monedas, 12 V) | Salida COIN → optoacoplador PC817 → GPIO 16 |
-| Lector de billetes con salida de pulsos (12 V) | Salida de pulsos → optoacoplador PC817 → GPIO 39 |
+| Lector de billetes con salida de pulsos (12 V), configurado a 1 pulso por ₡1000 | Salida de pulsos → optoacoplador PC817 → GPIO 39 |
 | Fuente de 12 V, 3 A | Monedero, lector de billetes y cerradura |
 | Convertidor reductor de 12 V a 5 V (LM2596 o MP1584) | Alimenta el ESP32 |
 | Módulo de relé de 2 canales | Canal 1: cerradura (GPIO 23). Canal 2: alimentación del monedero y del lector de billetes (GPIO 18) |
@@ -202,10 +207,9 @@ El plan gratuito de Supabase pausa el proyecto tras una semana sin uso, y mientr
 
 ## Estado actual
 
-- Probado: las 13 pruebas de la nube (incluidos los billetes) y monedas enviadas desde Wokwi hasta Supabase.
-- Firmware con monedero: probado en Wokwi. Las 5 monedas generan sus pulsos (1 a 5) y se registran bien, igual que la moneda devuelta y la apertura. Falta probarlo con un CH-926 real.
-- Billetes: probados en Wokwi hasta Supabase (₡1000 y ₡5000). En la simulación los botones se atienden por interrupción, así no se pierden mientras el ESP32 espera a la nube, y dos toques seguidos se cuentan por separado.
-- Riesgo a medir con el monedero real: si dos monedas entran con menos de 300 ms entre sus pulsos, el ESP32 las suma como una sola (por ejemplo, ₡10 y ₡100 darían 5 pulsos, que es ₡500).
+- Probado: las 14 pruebas de la nube (incluidos los billetes y las tablas de usabilidad) y monedas enviadas desde Wokwi hasta Supabase.
+- Monedero y lector de billetes como chips de Wokwi: probados con una prueba automática. Cinco monedas seguidas mientras el ESP32 estaba ocupado se contaron por separado (1, 2, 3, 4 y 5 pulsos); los billetes de ₡1000, ₡5000 y ₡20 000 dieron 1, 5 y 20 pulsos; la moneda desconocida y las monedas con los lectores apagados salieron por la devolución. Falta probarlo con un CH-926 y un lector de billetes reales.
+- El firmware separa cada tren de pulsos en la interrupción (una pausa de 300 ms marca una moneda o billete nuevo), así que dos monedas seguidas no se suman aunque el ESP32 esté esperando a la nube.
 - Sin probar: el entrenamiento del monedero con monedas de distintos años y el sensor IR de la devolución.
 - Análisis: los cálculos tienen pruebas con datos conocidos y los gráficos se revisaron en modo demostración; falta verlos con datos reales.
 - Pendiente: validar el certificado en el ESP32, guardar la cola en memoria persistente y recolectar datos reales para el análisis.
