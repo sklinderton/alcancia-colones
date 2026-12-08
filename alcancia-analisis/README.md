@@ -38,10 +38,11 @@ Con `FUENTE = "simulado"` en la primera celda de código, el cuaderno genera cin
 
 ## Estado de los datos
 
-Hoy hay 21 eventos reales de 1 alcancía en 2 días, todos de pruebas. Alcanza para las partes 1, 2, 3 y 6, pero no para responder la pregunta con confianza:
+Datos finales, descargados el 07/12/2026: 5 alcancías (4 con movimientos), 312 eventos, 27 tareas medidas en la app y 4 cuestionarios SUS. Las conclusiones de IPM están al final del cuaderno.
 
-- La proyección a la meta necesita al menos 5 días con movimientos.
-- El Isolation Forest necesita al menos 20 días-alcancía para saber qué es normal.
+- La proyección a la meta necesita al menos 5 días con movimientos: solo una alcancía los tiene.
+- El Isolation Forest necesita al menos 20 días-alcancía para saber qué es normal: hay 17.
+- 66 % de los momentos de ahorro son del día en que se compartió la app, así que el día y la hora todavía no muestran un hábito.
 
 ## Cómo recolectar datos reales
 

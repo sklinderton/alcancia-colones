@@ -137,7 +137,7 @@ Los billetes no se pueden distinguir por peso ni tamaño como las monedas, así 
 
 | Opción | Cómo reconoce los colones | Ventaja | Pendiente |
 |---|---|---|---|
-| Validador comercial (por ejemplo Suzohapp BB300, ITL NV9/NV10, TB74) | Archivo de moneda del fabricante; el BB300 lista colones de ₡1000 a ₡50 000, incluida la serie 2018 | También detecta billetes falsos | Confirmar con el proveedor el archivo de colones y la salida de pulsos |
+| Validador comercial (por ejemplo Suzohapp BB300, ITL NV9/NV10, TB74) | Archivo de moneda del fabricante; el BB300 lista los billetes de colones, incluida la serie 2018 | También detecta billetes falsos | Confirmar con el proveedor el archivo de colones y la salida de pulsos |
 | Lector propio con cámara (ESP32-S3 con cámara, rodillos y sensor IR de entrada) | Modelo de visión entrenado con fotos de los billetes de Costa Rica (por ejemplo con Edge Impulse) | Barato y se entrena con los billetes nuevos | Reconoce el valor pero no autentica; bastante para una alcancía personal |
 
 En los dos casos el ESP32 recibe lo mismo: un tren de pulsos por billete, que es lo que simula el chip de Wokwi.
@@ -211,5 +211,5 @@ El plan gratuito de Supabase pausa el proyecto tras una semana sin uso, y mientr
 - Monedero y lector de billetes como chips de Wokwi: probados con una prueba automática. Cinco monedas seguidas mientras el ESP32 estaba ocupado se contaron por separado (1, 2, 3, 4 y 5 pulsos); los billetes de ₡1000, ₡5000 y ₡20 000 dieron 1, 5 y 20 pulsos; la moneda desconocida y las monedas con los lectores apagados salieron por la devolución. Falta probarlo con un CH-926 y un lector de billetes reales.
 - El firmware separa cada tren de pulsos en la interrupción (una pausa de 300 ms marca una moneda o billete nuevo), así que dos monedas seguidas no se suman aunque el ESP32 esté esperando a la nube.
 - Sin probar: el entrenamiento del monedero con monedas de distintos años y el sensor IR de la devolución.
-- Análisis: los cálculos tienen pruebas con datos conocidos y los gráficos se revisaron en modo demostración; falta verlos con datos reales.
-- Pendiente: validar el certificado en el ESP32, guardar la cola en memoria persistente y recolectar datos reales para el análisis.
+- Análisis: corrido con los datos reales de 5 personas (312 eventos, 27 tareas medidas, SUS de 98 con 4 respuestas). Las conclusiones de IPM están al final del cuaderno.
+- Pendiente: validar el certificado en el ESP32, guardar la cola en memoria persistente y simplificar los retiros con «Retirar todo» y un toque para sacar todas las de un tipo, que es lo que más cuesta en la app. Con la alcancía física, la app deja de pedir los depósitos.
